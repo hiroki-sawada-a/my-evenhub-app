@@ -18,7 +18,9 @@ const AWS_PROFILE = process.env.AWS_PROFILE || 'toro';
 const MODEL_ID = process.env.MODEL_ID || 'us.anthropic.claude-opus-4-6-v1';
 const SILENCE_TIMEOUT_MS = parseInt(process.env.SILENCE_TIMEOUT_MS || '700', 10);
 
-const FRONTEND_DIR = path.resolve(__dirname, '../../frontend');
+const FRONTEND_DIR = process.env.NODE_ENV === 'production'
+  ? path.resolve(__dirname, '../../frontend/dist')
+  : path.resolve(__dirname, '../../frontend');
 
 const credentials = fromSSO({ profile: AWS_PROFILE });
 
