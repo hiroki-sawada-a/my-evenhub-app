@@ -1,0 +1,21 @@
+{
+  "package_id": "com.example.g2demo",
+  "edition": "202601",
+  "name": "AI Voice Assistant",
+  "version": "0.1.0",
+  "min_app_version": "0.1.0",
+  "tagline": "AI Voice Assistant for G2 Glass",
+  "description": "G2グラスのマイクで話しかけると、AIが応答をグラスに表示するアシスタントアプリ",
+  "author": "sawas",
+  "entrypoint": "index.html",
+  "permissions": {
+    "network": [
+      "evenhub.evenrealities.com",
+      "*"
+    ],
+    "microphone": true,
+    "fs": [
+      "./assets"
+    ]
+  }
+}

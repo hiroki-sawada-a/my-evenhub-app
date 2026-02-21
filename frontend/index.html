@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>AI Voice Assistant</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0a0a0a;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    #header {
+      padding: 8px 16px;
+      text-align: center;
+      border-bottom: 1px solid #222;
+    }
+    #header h1 { font-size: 16px; color: #aaa; }
+    #status-bar {
+      display: flex; align-items: center; justify-content: center;
+      gap: 8px; padding: 4px; font-size: 11px; color: #666;
+    }
+    #status-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: #333;
+    }
+    #status-dot.listening { background: #4f4; animation: blink 1.5s infinite; }
+    #status-dot.processing { background: #fa0; }
+    #status-dot.connected { background: #0af; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+    #panels {
+      display: flex; flex-direction: column;
+      padding: 4px 10px; gap: 3px;
+      max-height: 30vh; overflow: hidden;
+    }
+    .panel { display:flex; flex-direction:column; min-height:0; }
+    .panel-label {
+      font-size: 9px; color: #666; text-transform: uppercase;
+      letter-spacing: 1px; padding: 1px 6px; flex-shrink: 0;
+    }
+    .panel-content {
+      border:1px solid #333; border-radius:6px;
+      padding:4px 8px; font-size:11px; line-height:1.4;
+      overflow-y:auto; white-space:pre-wrap; word-break:break-word;
+      max-height: 60px;
+    }
+    #user-panel .panel-content { background:#0d1a2a; color:#8cf; border-color:#1a3a5c; }
+    #ai-panel .panel-content { background:#0d1f0d; color:#afa; border-color:#1a4a1a; }
+    .placeholder { color:#444; font-style:italic; }
+    #live-indicator { font-size:9px; color:#555; padding:1px 10px; height:12px; flex-shrink:0; }
+    .history-entry { margin-bottom:2px; padding-bottom:2px; border-bottom:1px solid rgba(255,255,255,0.05); }
+    .history-entry:last-child { margin-bottom:0; padding-bottom:0; border-bottom:none; }
+
+    /* System log */
+    #syslog {
+      flex: 1;
+      overflow-y: auto;
+      border-top: 1px solid #222;
+      padding: 6px 10px;
+      font-size: 12px; color: #8f8;
+      font-family: monospace;
+    }
+    #syslog div { margin: 2px 0; }
+  </style>
+</head>
+<body>
+  <div id="header"><h1>AI Voice Assistant</h1></div>
+  <div id="status-bar">
+    <div id="status-dot"></div>
+    <span id="status-text">初期化中...</span>
+  </div>
+  <div id="panels">
+    <div class="panel" id="user-panel">
+      <div class="panel-label">YOU</div>
+      <div class="panel-content" id="user-box"><span class="placeholder">話しかけてください...</span></div>
+    </div>
+    <div id="live-indicator"></div>
+    <div class="panel" id="ai-panel">
+      <div class="panel-label">AI</div>
+      <div class="panel-content" id="ai-box"><span class="placeholder">応答がここに表示されます</span></div>
+    </div>
+  </div>
+  <div id="test-bar" style="padding:4px 10px;border-top:1px solid #222;flex-shrink:0;">
+    <button id="img-test-btn" style="font-size:11px;padding:4px 12px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;">画像テスト</button>
+    <button id="img-reset-btn" style="font-size:11px;padding:4px 12px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;">元に戻す</button>
+  </div>
+  <div id="syslog"></div>
+
+  <script>
+    // バックエンド切り替え時はここを変更
+    window.WS_SERVER = '192.168.0.7:3000';
+  </script>
+  <script type="module">
+    import { waitForEvenAppBridge } from './node_modules/@evenrealities/even_hub_sdk/dist/index.js';
+
+    const WS_SERVER = window.WS_SERVER;
+    const $ = (id) => document.getElementById(id);
+    const userBox = $('user-box'), aiBox = $('ai-box');
+    const liveInd = $('live-indicator');
+    const statusDot = $('status-dot'), statusTxt = $('status-text');
+    const syslogEl = $('syslog');
+
+    let bridge = null, ws = null;
+    let sessionActive = false, glassReady = false;
+    let userHistory = [], aiHistory = [];
+    let pcmCount = 0;
+
+    // --- System Log ---
+    function slog(msg) {
+      const d = document.createElement('div');
+      const t = new Date();
+      d.textContent = t.toLocaleTimeString() + '.' + String(t.getMilliseconds()).padStart(3,'0') + ' ' + msg;
+      syslogEl.appendChild(d);
+      syslogEl.scrollTop = syslogEl.scrollHeight;
+      // Keep max 50 entries
+      while (syslogEl.children.length > 50) syslogEl.removeChild(syslogEl.firstChild);
+    }
+
+    function setStatus(cls, txt) { statusDot.className = cls; statusTxt.textContent = txt; }
+    function esc(t) { return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    function renderUser(partial) {
+      let h = userHistory.map(e => '<div class="history-entry">'+esc(e)+'</div>').join('');
+      if (partial) h += '<div class="history-entry" style="opacity:.6;font-style:italic">'+esc(partial)+'</div>';
+      userBox.innerHTML = h || '<span class="placeholder">話しかけてください...</span>';
+      userBox.scrollTop = userBox.scrollHeight;
+    }
+
+    function renderAi(streaming) {
+      let h = aiHistory.map(e => '<div class="history-entry">'+esc(e)+'</div>').join('');
+      if (streaming) h += '<div class="history-entry">'+esc(streaming)+'</div>';
+      aiBox.innerHTML = h || '<span class="placeholder">応答がここに表示されます</span>';
+      aiBox.scrollTop = aiBox.scrollHeight;
+    }
+
+    // --- WebSocket ---
+    function connectWS() {
+      const url = 'ws://' + WS_SERVER + '/ws';
+      slog('WS connecting: ' + url);
+      ws = new WebSocket(url);
+      ws.onopen = () => {
+        slog('WS connected');
+        setStatus('connected', 'サーバー接続済み');
+        tryAutoStart();
+      };
+      ws.onmessage = (e) => {
+        try {
+          const m = JSON.parse(e.data);
+          slog('WS recv: ' + m.type);
+          onMsg(m);
+        } catch(x) { slog('WS parse error'); }
+      };
+      ws.onclose = () => {
+        slog('WS closed');
+        setStatus('', '再接続中...');
+        sessionActive = false;
+        setTimeout(connectWS, 3000);
+      };
+      ws.onerror = () => { slog('WS error'); };
+    }
+
+    function onMsg(m) {
+      switch(m.type) {
+        case 'status':
+          if (m.text==='listening') { setStatus('listening','聞いています...'); liveInd.textContent=''; }
+          break;
+        case 'transcript_partial':
+          renderUser(m.text); liveInd.textContent='...認識中';
+          updateGlassUser(m.text); break;
+        case 'transcript_final':
+          renderUser(m.text); liveInd.textContent=''; break;
+        case 'ai_start':
+          if (m.userText) { userHistory.push(m.userText); renderUser(null); updateGlassUser(m.userText); }
+          liveInd.textContent=''; setStatus('processing','AI応答中...'); renderAi('...'); break;
+        case 'ai_delta':
+          renderAi(m.text); updateGlassAi(m.text); break;
+        case 'ai_complete':
+          aiHistory.push(m.text); renderAi(null); break;
+        case 'error':
+          slog('ERROR: ' + m.text);
+          setStatus('connected','エラー'); break;
+      }
+    }
+
+    // --- Glass ---
+    async function setupGlass() {
+      if (!bridge) return;
+      try {
+        var r = await bridge.createStartUpPageContainer({
+          containerTotalNum: 2,
+          textObject: [
+            { xPosition:0, yPosition:0, width:576, height:80,
+              borderWidth:1, borderColor:15, borderRdaius:5, paddingLength:8,
+              containerID:1, containerName:'user', content:'You:', isEventCapture:0 },
+            { xPosition:0, yPosition:88, width:576, height:190,
+              borderWidth:1, borderColor:15, borderRdaius:5, paddingLength:8,
+              containerID:2, containerName:'ai', content:'AI: 話しかけてください', isEventCapture:1 }
+          ],
+        });
+        glassReady = (r === 0);
+        slog('Glass UI created: result=' + r + (r===0?' OK':' FAIL'));
+      } catch(e) { slog('Glass UI error: ' + e.message); }
+    }
+
+    // Track glass text for scroll
+    let glassTexts = { 1: 'You:', 2: 'AI: 話しかけてください' };
+    let glassOffsets = { 1: 0, 2: 0 };
+
+    function updateGlassUser(text) {
+      if (!bridge||!glassReady) return;
+      glassTexts[1] = 'You: ' + text;
+      glassOffsets[1] = 0;
+      bridge.textContainerUpgrade({ containerID:1, containerName:'user', content:glassTexts[1] }).catch(()=>{});
+    }
+    function updateGlassAi(text) {
+      if (!bridge||!glassReady) return;
+      glassTexts[2] = 'AI: ' + text;
+      glassOffsets[2] = 0;
+      bridge.textContainerUpgrade({ containerID:2, containerName:'ai', content:glassTexts[2] }).catch(()=>{});
+    }
+
+    function handleGlassScroll(cid, eventType) {
+      if (!bridge||!glassReady) return;
+      // 1=SCROLL_TOP(up), 2=SCROLL_BOTTOM(down)
+      const step = 80;
+      if (eventType === 1) glassOffsets[cid] += step;
+      else if (eventType === 2) glassOffsets[cid] = Math.max(0, glassOffsets[cid] - step);
+      const name = cid === 1 ? 'user' : 'ai';
+      slog('scroll cid=' + cid + ' offset=' + glassOffsets[cid]);
+      bridge.textContainerUpgrade({
+        containerID: cid, containerName: name,
+        content: glassTexts[cid], contentOffset: glassOffsets[cid],
+      }).catch(()=>{});
+    }
+
+    // --- Session ---
+    function tryAutoStart() {
+      if (sessionActive || !ws || ws.readyState!==1 || !bridge) return;
+      slog('Auto-start session in 500ms');
+      setTimeout(() => {
+        if (sessionActive || !ws || ws.readyState!==1) return;
+        sessionActive = true;
+        pcmCount = 0;
+        userHistory = []; aiHistory = [];
+        renderUser(null); renderAi(null);
+        slog('audioControl(true)');
+        bridge.audioControl(true).catch((e)=>{ slog('audioControl error: '+e.message); });
+        ws.send(JSON.stringify({ type:'start_session' }));
+        slog('start_session sent');
+      }, 500);
+    }
+
+    // --- Init ---
+    async function init() {
+      slog('init start');
+      try {
+        bridge = await waitForEvenAppBridge();
+        slog('bridge ready');
+        setStatus('connected','SDK接続済み');
+        await setupGlass();
+
+        bridge.onEvenHubEvent((ev) => {
+          if (ev.audioEvent && ev.audioEvent.audioPcm) {
+            pcmCount++;
+            if (pcmCount <= 3 || pcmCount % 50 === 0) {
+              slog('PCM #' + pcmCount + ' len=' + ev.audioEvent.audioPcm.length);
+            }
+            if (sessionActive && ws && ws.readyState === 1) {
+              ws.send(ev.audioEvent.audioPcm);
+            }
+          } else if (ev.textEvent) {
+            slog('textEvent cid=' + ev.textEvent.containerID + ' type=' + ev.textEvent.eventType);
+            handleGlassScroll(ev.textEvent.containerID, ev.textEvent.eventType);
+          } else if (ev.sysEvent) {
+            slog('sysEvent: ' + ev.sysEvent.eventType);
+          }
+        });
+
+        slog('event listeners set');
+        tryAutoStart();
+      } catch(e) {
+        slog('init error: ' + e.message);
+        setStatus('','SDK未接続');
+      }
+    }
+
+    // --- Image Test ---
+    $('img-test-btn').addEventListener('click', async () => {
+      if (!bridge) { slog('bridge not ready'); return; }
+      slog('=== Image Test Start ===');
+      try {
+        // First reset to text-only layout
+        slog('Step0: reset to text layout first...');
+        await bridge.rebuildPageContainer({
+          containerTotalNum: 1,
+          textObject: [
+            { xPosition:0, yPosition:0, width:576, height:40,
+              borderWidth:1, borderColor:15, borderRdaius:3, paddingLength:6,
+              containerID:1, containerName:'reset', content:'Resetting...', isEventCapture:1 },
+          ],
+        });
+        await new Promise(ok => setTimeout(ok, 1000));
+
+        // Now rebuild with text + image
+        slog('Step1: rebuildPageContainer text+image...');
+        var r = await bridge.rebuildPageContainer({
+          containerTotalNum: 2,
+          textObject: [
+            { xPosition:0, yPosition:0, width:576, height:40,
+              borderWidth:1, borderColor:15, borderRdaius:3, paddingLength:6,
+              containerID:1, containerName:'info', content:'Image Test', isEventCapture:1 },
+          ],
+          imageObject: [
+            { xPosition:100, yPosition:50, width:100, height:80,
+              containerID:2, containerName:'img1' },
+          ],
+        });
+        slog('Step1 result: ' + JSON.stringify(r) + ' type=' + typeof r);
+
+        // Generate test image via Canvas
+        const w = 100, h = 80;
+        const cvs = document.createElement('canvas');
+        cvs.width = w; cvs.height = h;
+        const ctx = cvs.getContext('2d');
+        // All white (high contrast test)
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, w, h);
+        // Black rectangle in center
+        ctx.fillStyle = '#000';
+        ctx.fillRect(10, 10, 80, 60);
+        // White X
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(15,15); ctx.lineTo(85,65); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(85,15); ctx.lineTo(15,65); ctx.stroke();
+
+        // Method D: PNG file bytes as number[]
+        slog('Step2D: PNG file bytes...');
+        try {
+          const blob = await new Promise(r => cvs.toBlob(r, 'image/png'));
+          const ab = await blob.arrayBuffer();
+          const pngBytes = Array.from(new Uint8Array(ab));
+          slog('PNG bytes len=' + pngBytes.length);
+          var irD = await bridge.updateImageRawData({
+            containerID: 2, containerName: 'img1',
+            imageData: pngBytes,
+          });
+          slog('Step2D result: ' + JSON.stringify(irD));
+        } catch(eD) { slog('Step2D error: ' + eD.message); }
+
+        // Method E: PNG file as Uint8Array directly
+        slog('Step2E: PNG Uint8Array...');
+        try {
+          const blob2 = await new Promise(r => cvs.toBlob(r, 'image/png'));
+          const ab2 = await blob2.arrayBuffer();
+          const uint8 = new Uint8Array(ab2);
+          slog('Uint8Array len=' + uint8.length);
+          var irE = await bridge.updateImageRawData({
+            containerID: 2, containerName: 'img1',
+            imageData: uint8,
+          });
+          slog('Step2E result: ' + JSON.stringify(irE));
+        } catch(eE) { slog('Step2E error: ' + eE.message); }
+
+        // Method F: BMP file bytes
+        slog('Step2F: BMP bytes...');
+        try {
+          const rgba = ctx.getImageData(0,0,w,h).data;
+          // Build minimal BMP (24-bit, bottom-up)
+          const rowSize = Math.ceil(w*3/4)*4;
+          const imgSize = rowSize * h;
+          const fileSize = 54 + imgSize;
+          const bmp = new Uint8Array(fileSize);
+          const dv = new DataView(bmp.buffer);
+          // BMP header
+          bmp[0]=0x42; bmp[1]=0x4D; // 'BM'
+          dv.setUint32(2, fileSize, true);
+          dv.setUint32(10, 54, true); // pixel data offset
+          // DIB header
+          dv.setUint32(14, 40, true); // header size
+          dv.setInt32(18, w, true);
+          dv.setInt32(22, h, true); // positive = bottom-up
+          dv.setUint16(26, 1, true); // planes
+          dv.setUint16(28, 24, true); // bpp
+          dv.setUint32(34, imgSize, true);
+          // Pixel data (bottom-up, BGR)
+          for (let y = 0; y < h; y++) {
+            const srcRow = (h - 1 - y) * w * 4;
+            const dstRow = 54 + y * rowSize;
+            for (let x = 0; x < w; x++) {
+              const si = srcRow + x*4;
+              const di = dstRow + x*3;
+              bmp[di]   = rgba[si+2]; // B
+              bmp[di+1] = rgba[si+1]; // G
+              bmp[di+2] = rgba[si];   // R
+            }
+          }
+          const bmpArr = Array.from(bmp);
+          slog('BMP bytes len=' + bmpArr.length);
+          var irF = await bridge.updateImageRawData({
+            containerID: 2, containerName: 'img1',
+            imageData: bmpArr,
+          });
+          slog('Step2F result: ' + JSON.stringify(irF));
+        } catch(eF) { slog('Step2F error: ' + eF.message); }
+      } catch(e) {
+        slog('Image test error: ' + e.message);
+        slog('Stack: ' + (e.stack || 'none').substring(0, 200));
+      }
+      slog('=== Image Test End ===');
+    });
+
+    $('img-reset-btn').addEventListener('click', async () => {
+      if (!bridge) return;
+      slog('Resetting to normal layout...');
+      try {
+        var r = await bridge.rebuildPageContainer({
+          containerTotalNum: 2,
+          textObject: [
+            { xPosition:0, yPosition:0, width:576, height:80,
+              borderWidth:1, borderColor:15, borderRdaius:5, paddingLength:8,
+              containerID:1, containerName:'user', content:'You:', isEventCapture:0 },
+            { xPosition:0, yPosition:88, width:576, height:190,
+              borderWidth:1, borderColor:15, borderRdaius:5, paddingLength:8,
+              containerID:2, containerName:'ai', content:'AI: 話しかけてください', isEventCapture:1 }
+          ],
+        });
+        glassReady = (r === true || r === 0);
+        slog('Reset result: ' + r + ' glassReady=' + glassReady);
+      } catch(e) { slog('Reset error: ' + e.message); }
+    });
+
+    connectWS();
+    init();
+  </script>
+</body>
+</html>

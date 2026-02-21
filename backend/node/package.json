@@ -1,0 +1,16 @@
+{
+  "name": "voice-assistant-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "G2 Glass AI Voice Assistant - Node.js Backend",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.995.0",
+    "@aws-sdk/client-transcribe-streaming": "^3.995.0",
+    "@aws-sdk/credential-provider-sso": "^3.972.9",
+    "express": "^5.2.1",
+    "ws": "^8.19.0"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "voice-assistant-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "G2 Glass AI Voice Assistant - Frontend",
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "^0.0.7",
+    "@evenrealities/evenhub-cli": "^0.1.5"
+  }
+}
