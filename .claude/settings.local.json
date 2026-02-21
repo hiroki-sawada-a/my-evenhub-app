@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(docker stop:*)",
+      "Bash(docker rm:*)",
+      "Bash(docker run:*)",
+      "Bash(npm config:*)",
+      "Bash(wmic:*)",
+      "Bash(where:*)",
+      "Bash(getfattr:*)",
+      "Bash(npx evenhub:*)",
+      "Bash(npx @evenrealities/evenhub-cli:*)"
+    ]
+  }
+}
